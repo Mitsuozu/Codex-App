@@ -32,6 +32,7 @@ import {
   Building,
   Info,
   Upload,
+  Camera,
   ImageIcon,
   ArrowRight,
   SortAsc,
@@ -92,6 +93,7 @@ import { collection, doc, query, where } from 'firebase/firestore';
 import { cn, exportToCSV } from '@/lib/utils';
 import { Separator } from '@/components/ui/separator';
 import { PlaceHolderImages } from '@/lib/placeholder-images';
+import { compressImageFile } from '@/lib/image';
 
 const itemSchema = z.object({
   name: z.string().min(2, { message: "Item name must be at least 2 characters." }),
@@ -130,8 +132,10 @@ export default function InventoryPage() {
   const [activeItem, setActiveItem] = useState<InventoryItem | null>(null);
   const [dialogMode, setDialogMode] = useState<'add' | 'edit'>('add');
   const [isUploading, setIsUploading] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -247,34 +251,22 @@ export default function InventoryPage() {
       });
   }, [items, searchTerm, categoryFilter, conditionFilter, stockStatusFilter, locationFilter, sortBy, sortOrder]);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset so picking the same file again still fires onChange.
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 800 * 1024) {
-      toast({
-        variant: "destructive",
-        title: "File too large",
-        description: "Please upload an image smaller than 800KB.",
-      });
-      return;
-    }
-
+    setPhotoError(null);
     setIsUploading(true);
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      form.setValue('photoUrl', reader.result as string);
+    try {
+      const dataUrl = await compressImageFile(file);
+      form.setValue('photoUrl', dataUrl, { shouldValidate: true, shouldDirty: true });
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : 'Could not process the selected image.');
+    } finally {
       setIsUploading(false);
-    };
-    reader.onerror = () => {
-      toast({
-        variant: "destructive",
-        title: "Upload failed",
-        description: "Could not read the selected image.",
-      });
-      setIsUploading(false);
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   function onSubmit(values: ItemFormValues) {
@@ -314,12 +306,14 @@ export default function InventoryPage() {
   const handleOpenEdit = (item: InventoryItem) => {
     setActiveItem(item);
     setDialogMode('edit');
+    setPhotoError(null);
     setIsDialogOpen(true);
   };
 
   const handleOpenAdd = () => {
     setActiveItem(null);
     setDialogMode('add');
+    setPhotoError(null);
     setIsDialogOpen(true);
   };
 
@@ -643,31 +637,9 @@ export default function InventoryPage() {
                 name="photoUrl"
                 render={({ field }) => (
                   <FormItem>
-                    <div className="flex items-center justify-between">
-                      <FormLabel>Asset Image</FormLabel>
-                      <div className="flex gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-8 gap-2"
-                          onClick={() => fileInputRef.current?.click()}
-                          disabled={isUploading}
-                        >
-                          {isUploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
-                          <span className="hidden sm:inline">Upload</span>
-                        </Button>
-                        <input
-                          type="file"
-                          ref={fileInputRef}
-                          className="hidden"
-                          accept="image/*"
-                          onChange={handleFileUpload}
-                        />
-                      </div>
-                    </div>
-                    
-                    <div className="mt-4 flex flex-col gap-4">
+                    <FormLabel>Photo</FormLabel>
+
+                    <div className="flex flex-col gap-3">
                       {field.value ? (
                         <div className="relative aspect-video rounded-xl border overflow-hidden bg-accent/20">
                           <Image 
@@ -677,13 +649,83 @@ export default function InventoryPage() {
                             className="object-contain"
                             unoptimized={field.value.startsWith('data:')}
                           />
+                          <div className="absolute inset-x-0 bottom-0 flex justify-end gap-2 bg-gradient-to-t from-black/60 to-transparent p-2">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              className="h-8 gap-2"
+                              onClick={() => galleryInputRef.current?.click()}
+                              disabled={isUploading}
+                            >
+                              <Upload className="h-3 w-3" /> Replace
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              className="h-8 gap-2"
+                              onClick={() => {
+                                field.onChange('');
+                                setPhotoError(null);
+                              }}
+                              disabled={isUploading}
+                            >
+                              <Trash2 className="h-3 w-3" /> Remove
+                            </Button>
+                          </div>
                         </div>
                       ) : (
                         <div className="aspect-video rounded-xl border-2 border-dashed flex flex-col items-center justify-center text-muted-foreground bg-accent/10">
                           <ImageIcon className="h-10 w-10 mb-2 opacity-20" />
-                          <p className="text-xs">No image selected</p>
+                          <p className="text-xs">No photo selected</p>
                         </div>
                       )}
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-10 gap-2"
+                          onClick={() => cameraInputRef.current?.click()}
+                          disabled={isUploading}
+                        >
+                          {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
+                          Take photo
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="h-10 gap-2"
+                          onClick={() => galleryInputRef.current?.click()}
+                          disabled={isUploading}
+                        >
+                          <Upload className="h-4 w-4" /> Choose file
+                        </Button>
+                      </div>
+
+                      <input
+                        type="file"
+                        ref={cameraInputRef}
+                        className="hidden"
+                        accept="image/jpeg,image/png,image/webp"
+                        capture="environment"
+                        onChange={handleFileUpload}
+                      />
+                      <input
+                        type="file"
+                        ref={galleryInputRef}
+                        className="hidden"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleFileUpload}
+                      />
+
+                      {photoError && (
+                        <p className="text-[0.8rem] font-medium text-destructive">{photoError}</p>
+                      )}
+                      <p className="text-[10px] text-muted-foreground">
+                        JPG, PNG, or WebP, up to 5 MB. Photos are compressed before saving.
+                      </p>
 
                       <Separator />
                       
@@ -693,7 +735,10 @@ export default function InventoryPage() {
                           {PlaceHolderImages.map((img) => (
                             <div
                               key={img.id}
-                              onClick={() => field.onChange(img.imageUrl)}
+                              onClick={() => {
+                                field.onChange(img.imageUrl);
+                                setPhotoError(null);
+                              }}
                               className={cn(
                                 "relative aspect-square rounded-lg overflow-hidden cursor-pointer border-2 transition-all",
                                 field.value === img.imageUrl 
